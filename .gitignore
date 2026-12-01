@@ -1,0 +1,7 @@
+/dist/
+/certping-dns-sync
+/certping-dns-sync.exe
+*.test
+*.out
+coverage.*
+.env

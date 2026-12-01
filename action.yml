@@ -1,0 +1,179 @@
+name: CertPing DNS sync
+description: Keep CertPing DNS records in sync with a YAML file in the repository.
+author: CertPing
+branding:
+  icon: globe
+  color: blue
+
+inputs:
+  api-token:
+    description: CertPing API key (cpk_live_...) from the API keys page. Store it as a repository secret.
+    required: true
+  file:
+    description: Records file.
+    default: certping-dns.yaml
+  mode:
+    description: plan or apply.
+    default: plan
+  prune:
+    description: Also delete live records that are not in the file.
+    default: "false"
+  max-deletes:
+    description: Stop when the plan deletes more records than this, unless the pull request has the override label.
+    default: "20"
+  comment-on-pr:
+    description: In plan mode on a pull request, post the plan as one comment and update it on each push.
+    default: "true"
+  fail-on-drift:
+    description: In plan mode, fail when any change is needed.
+    default: "false"
+  base-url:
+    description: CertPing token API base URL.
+    default: https://dns-api.certping.com/api/v1/domains/token-api
+  override-label:
+    description: Pull request label that lets a plan delete more than max-deletes records.
+    default: dns-delete-override
+  github-token:
+    description: Token for the pull request comment and label checks.
+    default: ${{ github.token }}
+  version:
+    description: Release to download, such as v1.2.3. Empty means the release this action was referenced at.
+    default: ""
+  build-from-source:
+    description: Build the tool from this action's source with Go instead of downloading a release (for testing a branch or commit).
+    default: "false"
+
+outputs:
+  changes:
+    description: Number of changes in the plan.
+    value: ${{ steps.sync.outputs.changes }}
+  creates:
+    description: Records to create.
+    value: ${{ steps.sync.outputs.creates }}
+  updates:
+    description: Records to update.
+    value: ${{ steps.sync.outputs.updates }}
+  deletes:
+    description: Records to delete.
+    value: ${{ steps.sync.outputs.deletes }}
+  plan-json:
+    description: The whole plan as JSON.
+    value: ${{ steps.sync.outputs.plan-json }}
+
+runs:
+  using: composite
+  steps:
+    - name: Download certping-dns-sync
+      id: install
+      shell: bash
+      env:
+        ACTION_REPO: ${{ github.action_repository }}
+        ACTION_REF: ${{ github.action_ref }}
+        INPUT_VERSION: ${{ inputs.version }}
+        BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS" in
+          Linux) os=linux ;;
+          macOS) os=darwin ;;
+          Windows) os=windows ;;
+          *) echo "::error::Unsupported runner OS $RUNNER_OS"; exit 1 ;;
+        esac
+        case "$RUNNER_ARCH" in
+          X64) arch=amd64 ;;
+          ARM64) arch=arm64 ;;
+          *) echo "::error::Unsupported runner architecture $RUNNER_ARCH"; exit 1 ;;
+        esac
+        ext=""
+        if [ "$os" = windows ]; then ext=".exe"; fi
+        dir="$RUNNER_TEMP/certping-dns-sync"
+        mkdir -p "$dir"
+        echo "bin=$dir/certping-dns-sync$ext" >> "$GITHUB_OUTPUT"
+
+        # Composite actions nested in others can see an empty action_repository; the action's
+        # path, .../_actions/<owner>/<repo>/<ref>, says the same.
+        repo="$ACTION_REPO"
+        ref="$ACTION_REF"
+        if [ -z "$repo" ] && [[ "$GITHUB_ACTION_PATH" == */_actions/*/*/* ]]; then
+          rest="${GITHUB_ACTION_PATH#*/_actions/}"
+          repo="$(echo "$rest" | cut -d/ -f1-2)"
+          ref="$(echo "$rest" | cut -d/ -f3)"
+        fi
+
+        version="$INPUT_VERSION"
+        if [ -z "$version" ] && [ -n "$repo" ]; then
+          if [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            version="$ref"
+          elif [[ "$ref" =~ ^v[0-9]+$ ]]; then
+            version="$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$repo/releases?per_page=100" |
+              jq -r --arg p "$ref." '[.[] | select((.draft or .prerelease) | not) | select(.tag_name | startswith($p))][0].tag_name // empty')"
+          fi
+        fi
+        if [ "$BUILD_FROM_SOURCE" = "true" ] || [ -z "$version" ] || [ -z "$repo" ]; then
+          echo "No release to download for ref '${ref}'; building from source."
+          echo "source=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        asset="certping-dns-sync_${os}_${arch}${ext}"
+        base="$GITHUB_SERVER_URL/$repo/releases/download/$version"
+        curl -fsSL --retry 3 -o "$dir/$asset" "$base/$asset"
+        curl -fsSL --retry 3 -o "$dir/SHA256SUMS" "$base/SHA256SUMS"
+        expected="$(awk -v f="$asset" '$2 == f { print $1 }' "$dir/SHA256SUMS")"
+        if command -v sha256sum >/dev/null; then
+          actual="$(sha256sum "$dir/$asset" | awk '{ print $1 }')"
+        else
+          actual="$(shasum -a 256 "$dir/$asset" | awk '{ print $1 }')"
+        fi
+        if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+          echo "::error::Checksum of $asset does not match SHA256SUMS of $version"
+          exit 1
+        fi
+        mv "$dir/$asset" "$dir/certping-dns-sync$ext"
+        chmod +x "$dir/certping-dns-sync$ext"
+        echo "Using certping-dns-sync $version ($os/$arch), SHA256 $actual"
+
+    - name: Set up Go
+      if: steps.install.outputs.source == 'true'
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+
+    - name: Build certping-dns-sync from source
+      if: steps.install.outputs.source == 'true'
+      shell: bash
+      env:
+        BIN: ${{ steps.install.outputs.bin }}
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_ACTION_PATH"
+        CGO_ENABLED=0 go build -trimpath -o "$BIN" ./cmd/certping-dns-sync
+
+    - name: Sync
+      id: sync
+      shell: bash
+      env:
+        BIN: ${{ steps.install.outputs.bin }}
+        CERTPING_API_TOKEN: ${{ inputs.api-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_FILE: ${{ inputs.file }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_PRUNE: ${{ inputs.prune }}
+        INPUT_MAX_DELETES: ${{ inputs.max-deletes }}
+        INPUT_COMMENT_ON_PR: ${{ inputs.comment-on-pr }}
+        INPUT_FAIL_ON_DRIFT: ${{ inputs.fail-on-drift }}
+        INPUT_BASE_URL: ${{ inputs.base-url }}
+        INPUT_OVERRIDE_LABEL: ${{ inputs.override-label }}
+      run: |
+        "$BIN" \
+          --file "$INPUT_FILE" \
+          --mode "$INPUT_MODE" \
+          --prune="$INPUT_PRUNE" \
+          --max-deletes "$INPUT_MAX_DELETES" \
+          --comment-on-pr="$INPUT_COMMENT_ON_PR" \
+          --fail-on-drift="$INPUT_FAIL_ON_DRIFT" \
+          --base-url "$INPUT_BASE_URL" \
+          --override-label "$INPUT_OVERRIDE_LABEL"

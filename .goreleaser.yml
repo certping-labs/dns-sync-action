@@ -1,0 +1,30 @@
+version: 2
+project_name: certping-dns-sync
+
+builds:
+  - id: certping-dns-sync
+    main: ./cmd/certping-dns-sync
+    binary: certping-dns-sync
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+# Bare binaries, so action.yml downloads one file and checks it against SHA256SUMS.
+archives:
+  - formats: [binary]
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+release:
+  prerelease: auto
+
+changelog:
+  use: github

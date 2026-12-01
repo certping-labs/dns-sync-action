@@ -1,0 +1,15 @@
+# Records CertPing serves for each domain. Hosts are relative to the domain ("@" is the domain
+# itself), and "www" and "www.example.com" mean the same name. TTL defaults to 3600.
+zones:
+  example.com:
+    records:
+      - {type: A, host: "@", value: 203.0.113.10, ttl: 300}
+      - {type: A, host: www, value: 203.0.113.10, ttl: 300}
+      - {type: AAAA, host: www, value: "2001:db8::10", ttl: 300}
+      - {type: CNAME, host: docs, value: example.github.io}
+      - {type: MX, host: "@", value: mx1.example.net, priority: 10}
+      - {type: MX, host: "@", value: mx2.example.net, priority: 20}
+      - {type: TXT, host: "@", value: "v=spf1 include:_spf.example.net -all"}
+      - {type: TXT, host: _dmarc, value: "v=DMARC1; p=reject; rua=mailto:dmarc@example.com"}
+      - {type: CAA, host: "@", value: letsencrypt.org, caa_flag: 0, caa_tag: issue}
+      - {type: SRV, host: _sip._tcp, value: sip.example.com, priority: 10, weight: 5, port: 5060}
